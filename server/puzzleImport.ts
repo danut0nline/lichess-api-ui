@@ -93,8 +93,9 @@ export async function importPuzzles(
     rows++;
     for (const theme of row.themes) themes.add(theme);
     pending.push({
-      sql: `INSERT OR IGNORE INTO puzzles (id, fen, moves, rating, rating_deviation, popularity, plays, game_url, opening_tags)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO puzzles (id, fen, moves, rating, rating_deviation, popularity, plays, game_url, opening_tags)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO NOTHING`,
       args: [
         row.id,
         row.fen,
@@ -108,13 +109,13 @@ export async function importPuzzles(
       ],
     });
     pending.push({
-      sql: 'INSERT OR IGNORE INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?)',
+      sql: 'INSERT INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?) ON CONFLICT (puzzle_id, theme) DO NOTHING',
       args: [row.id, row.themes.length ? row.themes[0] : ''],
     });
     // Remaining themes for this puzzle.
     for (const theme of row.themes.slice(1))
       pending.push({
-        sql: 'INSERT OR IGNORE INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?)',
+        sql: 'INSERT INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?) ON CONFLICT (puzzle_id, theme) DO NOTHING',
         args: [row.id, theme],
       });
     if (pending.length >= batchSize) {

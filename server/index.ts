@@ -9,7 +9,7 @@ import { createSiteApp } from './site.ts';
 
 const config = loadConfig();
 console.log(`Database: ${databaseLabel(config.databaseUrl)}`);
-const db = createDb(config.databaseUrl, config.databaseAuthToken);
+const db = createDb(config.databaseUrl);
 if (config.migrateOnStart) await migrate(db);
 
 const api = createApp({ db, config });

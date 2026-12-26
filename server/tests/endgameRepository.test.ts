@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { validateEndgameChallenge } from '../../shared/endgame.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
+import { migrate } from '../db.ts';
 import {
   MAX_RETAINED_ENDGAME_ATTEMPTS_PER_USER,
   getEndgameAttemptReceipt,
@@ -47,8 +48,7 @@ const makeChallenge = (
 
 describe('endgame persistence', () => {
   it('migrates repeatedly and persists canonical challenge data idempotently', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     await migrate(db);
     const challenge = validChallenge();
 
@@ -63,8 +63,7 @@ describe('endgame persistence', () => {
   });
 
   it('stores the Syzygy optimal reference once and never overwrites it', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const challenge = validChallenge();
 
     await saveEndgameChallenge(db, challenge, 100, 7);
@@ -78,7 +77,11 @@ describe('endgame persistence', () => {
   });
 
   it('backfills durable receipts and move storage for databases with legacy attempt rows', async () => {
-    const db = createDb('file::memory:');
+    const db = await createTestDb();
+    await db.execute('DROP TABLE IF EXISTS endgame_attempt_receipts');
+    await db.execute('DROP TABLE IF EXISTS endgame_attempts');
+    await db.execute('DROP TABLE IF EXISTS endgame_progress');
+    await db.execute('DROP TABLE IF EXISTS endgame_challenges');
     await db.execute(`CREATE TABLE endgame_challenges (
       challenge_id TEXT PRIMARY KEY,
       material_family TEXT NOT NULL,
@@ -131,12 +134,17 @@ describe('endgame persistence', () => {
       args: ['alice', 'legacy-attempt'],
     });
     expect(attempt.rows[0]?.moves_json).toBe('[]');
-    const challengeColumns = await db.execute(`PRAGMA table_info('endgame_challenges')`);
-    expect(challengeColumns.rows.some(row => String(row.name) === 'optimal_move_count')).toBe(true);
+    const challengeColumns = await db.execute(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'endgame_challenges'`,
+    );
+    expect(challengeColumns.rows.some(row => String(row.column_name) === 'optimal_move_count')).toBe(true);
   });
 
   it('backfills durable trainee move counts from retained attempt histories', async () => {
-    const db = createDb('file::memory:');
+    const db = await createTestDb();
+    await db.execute('DROP TABLE IF EXISTS endgame_attempt_receipts');
+    await db.execute('DROP TABLE IF EXISTS endgame_attempts');
+    await db.execute('DROP TABLE IF EXISTS endgame_progress');
     await db.execute(`CREATE TABLE endgame_attempts (
       id TEXT NOT NULL,
       user_id TEXT NOT NULL,
@@ -183,8 +191,7 @@ describe('endgame persistence', () => {
   });
 
   it('scopes progress and attempts by user and counts duplicate attempt IDs once', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const challenge = validChallenge();
     await saveEndgameChallenge(db, challenge);
 
@@ -268,8 +275,7 @@ describe('endgame persistence', () => {
   });
 
   it('aggregates progress by family and objective using only the authenticated user attempts', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const winChallenge = validChallenge();
     const drawChallenge = makeChallenge('KPvK', '7k/8/5K2/8/4P3/8/8/8 w - - 0 1', 'draw', 0);
     const queenChallenge = makeChallenge('KQvK', '7k/8/5KQ1/8/8/8/8/8 w - - 0 1', 'win', 2);
@@ -374,8 +380,7 @@ describe('endgame persistence', () => {
   });
 
   it('does not record attempts for unknown challenge identities', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
 
     await expect(
       recordEndgameAttempt(db, {
@@ -400,8 +405,7 @@ describe('endgame persistence', () => {
   });
 
   it('retains a bounded recent attempt history per user', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const challenge = validChallenge();
     await saveEndgameChallenge(db, challenge);
     const statements = Array.from({ length: MAX_RETAINED_ENDGAME_ATTEMPTS_PER_USER + 1 }, (_, index) => ({

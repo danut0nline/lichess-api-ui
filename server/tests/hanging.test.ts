@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { Chess, type Square } from 'chess.js';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import { generateExercise, seeCapture, type GeneratedExercise } from '../hangingExercises.ts';
 import { HANG_POINTS, HANG_TIME_LIMIT_MS, HANG_WRONG_LIMIT } from '../../shared/hanging.ts';
@@ -51,8 +51,7 @@ interface SeedPuzzle {
 }
 
 const setup = async (puzzles: SeedPuzzle[] = []) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   for (let i = 0; i < puzzles.length; i++) {
     await db.execute({
       sql: 'INSERT INTO puzzles (id, fen, moves, rating) VALUES (?, ?, ?, ?)',

@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
+import type { Db } from '../db.ts';
 import { createSession } from '../sessions.ts';
 import type { SolveNext, SolveOverview, SolveSession, SolveSessionSummary } from '../../shared/solve.ts';
 
@@ -14,7 +15,7 @@ const USER_MOVES = ['a8a7'];
 
 const jsonOf = <T>(res: Response): Promise<T> => res.json() as Promise<T>;
 
-const addPuzzle = async (db: ReturnType<typeof createDb>, id: string, rating: number, theme: string) => {
+const addPuzzle = async (db: Db, id: string, rating: number, theme: string) => {
   await db.execute({
     sql: 'INSERT INTO puzzles (id, fen, moves, rating) VALUES (?, ?, ?, ?)',
     args: [id, 'rk6/8/8/8/8/8/8/6K1 w - - 0 1', PUZZLE_MOVES, rating],
@@ -26,8 +27,7 @@ const addPuzzle = async (db: ReturnType<typeof createDb>, id: string, rating: nu
 };
 
 const setup = async (opts: { puzzles?: number } = {}) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   const puzzleCount = opts.puzzles ?? 24;
   for (let i = 1; i <= puzzleCount; i++)
     await addPuzzle(db, `p${i}`, 1450 + (i - 1) * 5, i % 2 ? 'fork' : 'pin');
@@ -105,12 +105,7 @@ const postJson = async (
   );
 
 let attemptSeq = 0;
-const addAttempt = async (
-  db: ReturnType<typeof createDb>,
-  userId: string,
-  puzzleId: string,
-  result: 'solved' | 'failed',
-) => {
+const addAttempt = async (db: Db, userId: string, puzzleId: string, result: 'solved' | 'failed') => {
   attemptSeq++;
   await db.execute({
     sql: `INSERT INTO review_attempts (id, user_id, puzzle_id, started_at, duration_ms, result, moves_played)
@@ -383,11 +378,16 @@ describe('puzzle solving api', () => {
     const session = await jsonOf<SolveSessionSummary>(res);
 
     // Simulate a concurrent delete slipping in between the finish write and the re-read.
-    await db.execute(`CREATE TRIGGER delete_finished_session AFTER UPDATE OF finished_at ON solve_sessions
-      WHEN NEW.finished_at IS NOT NULL
+    await db.execute(`
+      CREATE OR REPLACE FUNCTION delete_finished_session() RETURNS trigger AS $$
       BEGIN
         DELETE FROM solve_sessions WHERE id = NEW.id;
-      END`);
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql`);
+    await db.execute(`CREATE TRIGGER delete_finished_session AFTER UPDATE OF finished_at ON solve_sessions
+      FOR EACH ROW WHEN (NEW.finished_at IS NOT NULL)
+      EXECUTE FUNCTION delete_finished_session()`);
 
     const finishRes = await postJson(app, cookie, `/api/solve/sessions/${session.id}/finish`, {});
     expect(finishRes.status).toBe(404);

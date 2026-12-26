@@ -1,6 +1,6 @@
-import { Hono } from 'hono';
+﻿import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { requireUser, requireFetchHeader, type Env } from './middleware.ts';

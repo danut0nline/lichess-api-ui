@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { Chess } from 'chess.js';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
+import type { Db } from '../db.ts';
 import { createSession } from '../sessions.ts';
 import type { DailyPlan, DailyPlanNext, DailyPlanSummary } from '../../shared/dailyPlan.ts';
 import type { HangingAnswer, HangingExerciseType } from '../../shared/hanging.ts';
@@ -48,7 +49,7 @@ const DATE = '2026-12-19';
 
 const jsonOf = <T>(res: Response): Promise<T> => res.json() as Promise<T>;
 
-const addPuzzle = async (db: ReturnType<typeof createDb>, id: string, rating: number, theme = 'fork') => {
+const addPuzzle = async (db: Db, id: string, rating: number, theme = 'fork') => {
   await db.execute({
     sql: 'INSERT INTO puzzles (id, fen, moves, rating, game_url) VALUES (?, ?, ?, ?, ?)',
     args: [id, 'rk6/8/8/8/8/8/8/6K1 w - - 0 1', 'a1a2 a8a7', rating, 'https://lichess.org/abc12345'],
@@ -60,8 +61,7 @@ const addPuzzle = async (db: ReturnType<typeof createDb>, id: string, rating: nu
 };
 
 const setup = async (opts: { puzzles?: number; inBand?: number } = {}) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   await db.execute({
     sql: `INSERT INTO daily_plan_settings (user_id, endgame_enabled) VALUES ('alice', 0)`,
   });
@@ -168,13 +168,7 @@ const postJson = async <T>(
     ),
   );
 
-const addReviewCard = async (
-  db: ReturnType<typeof createDb>,
-  userId: string,
-  puzzleId: string,
-  dueAt: number,
-  now = Date.now(),
-) => {
+const addReviewCard = async (db: Db, userId: string, puzzleId: string, dueAt: number, now = Date.now()) => {
   await db.execute({
     sql: `INSERT INTO review_cards (user_id, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result, created_at)
           VALUES (?, ?, ?, 1, 2.5, 1, 0, 'failed', ?)`,

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import { nextSchedule } from '../review.ts';
 import type { ReviewAttemptResult, ReviewNext, ReviewOverview } from '../../shared/review.ts';
@@ -15,8 +15,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const jsonOf = <T>(res: Response): Promise<T> => res.json() as Promise<T>;
 
 const setup = async () => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   for (const [id, rating] of [
     ['p1', 1200],
     ['p2', 1500],
@@ -121,31 +120,15 @@ describe('review api', () => {
     expect(res.status).toBe(401);
   });
 
-  it('backfills historical failures and only shows the current user', async () => {
+  it('shows due review cards for the current user only', async () => {
     const { app, db } = await setup();
     const cookie = await login(app);
     const now = Date.now();
-    await db.batch(
-      [
-        {
-          sql: `INSERT INTO runs (id, set_id, user_id, seed, status, started_at)
-                VALUES ('run1', 'set1', 'alice', 'seed', 'finished', ?)`,
-          args: [now],
-        },
-        {
-          sql: `INSERT INTO attempts (id, run_id, puzzle_id, round, started_at, duration_ms, result, moves_played)
-                VALUES ('a1', 'run1', 'p1', 1, ?, 1000, 'failed', 1)`,
-          args: [now],
-        },
-        {
-          sql: `INSERT INTO attempts (id, run_id, puzzle_id, round, started_at, duration_ms, result, moves_played)
-                VALUES ('a2', 'run1', 'p2', 1, ?, 1000, 'solved', 1)`,
-          args: [now],
-        },
-      ],
-      'write',
-    );
-    await migrate(db); // the backfill runs with migrate
+    await db.execute({
+      sql: `INSERT INTO review_cards (user_id, puzzle_id, due_at, ease, interval_days, reps, lapses, last_result, last_reviewed_at, created_at)
+            VALUES ('alice', 'p1', ?, 2.5, 1, 0, 0, 'failed', ?, ?)`,
+      args: [0, now, now],
+    });
 
     const overview = await getJson<ReviewOverview>(app, cookie, '/api/review/overview');
     expect(overview.total).toBe(1);

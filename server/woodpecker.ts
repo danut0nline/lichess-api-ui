@@ -1,6 +1,6 @@
-import { Hono } from 'hono';
+﻿import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { requireUser, type Env } from './middleware.ts';
@@ -238,7 +238,7 @@ export function woodpeckerRoutes(deps: { db: Db; config: Config; fetch: typeof f
                 WHERE newest.set_id = latest.set_id AND newest.user_id = latest.user_id
                 ORDER BY newest.started_at DESC, newest.id DESC LIMIT 1
               )
-            GROUP BY latest.set_id, attempts.round`,
+            GROUP BY latest.set_id, sets.puzzle_count, sets.repetitions, attempts.round`,
       args: [userId],
     });
     // One grouped pass over the user's history instead of a correlated
@@ -534,7 +534,10 @@ export function woodpeckerRoutes(deps: { db: Db; config: Config; fetch: typeof f
         ],
       });
     } catch (err) {
-      if (String(err).includes('UNIQUE')) return c.json({ error: 'Attempt already recorded' }, 409);
+      const msg = String(err);
+      if (msg.includes('UNIQUE') || msg.includes('unique') || msg.includes('duplicate key')) {
+        return c.json({ error: 'Attempt already recorded' }, 409);
+      }
       throw err;
     }
 

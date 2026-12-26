@@ -5,6 +5,6 @@ import { createDb, databaseLabel } from '../server/db.ts';
 
 const config = loadConfig();
 console.log(`Database: ${databaseLabel(config.databaseUrl)}`);
-const db = createDb(config.databaseUrl, config.databaseAuthToken);
+const db = createDb(config.databaseUrl);
 
 export default getRequestListener(createApp({ db, config }).fetch);

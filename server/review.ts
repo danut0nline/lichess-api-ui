@@ -1,6 +1,6 @@
-import { Hono } from 'hono';
+﻿import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { requireUser, type Env } from './middleware.ts';
@@ -38,7 +38,7 @@ export interface ReviewSchedule extends ReviewState {
 }
 
 // SM-2 adapted to binary puzzle outcomes: a solved puzzle advances the
-// interval (1 day, 6 days, then interval × ease), a failed one resets it to a
+// interval (1 day, 6 days, then interval Ã— ease), a failed one resets it to a
 // single day and lowers the ease factor.
 export function nextSchedule(state: ReviewState, result: ReviewResult, now: number): ReviewSchedule {
   if (result === 'failed') {
@@ -76,9 +76,9 @@ export const queueFailedPuzzleStatement = (userId: string, puzzleId: string, now
   sql: `INSERT INTO review_cards (user_id, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result, created_at)
         VALUES (?, ?, ?, 1, 2.5, 0, 1, 'failed', ?)
         ON CONFLICT(user_id, puzzle_id) DO UPDATE SET
-          due_at = MIN(review_cards.due_at, excluded.due_at),
+          due_at = LEAST(review_cards.due_at, excluded.due_at),
           interval_days = 1,
-          ease = MAX(1.3, review_cards.ease - 0.2),
+          ease = GREATEST(1.3, review_cards.ease - 0.2),
           reps = 0,
           lapses = review_cards.lapses + 1,
           last_result = 'failed'`,

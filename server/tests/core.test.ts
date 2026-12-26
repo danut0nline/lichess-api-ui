@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { decrypt, encrypt, pkceChallenge } from '../crypto.ts';
-import { createDb, migrate } from '../db.ts';
 import { seededShuffle } from '../random.ts';
+import { createTestDb } from './helpers/testDb.ts';
 
 const KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
@@ -40,26 +40,13 @@ describe('seededShuffle', () => {
 });
 
 describe('migrations', () => {
-  it('adds the set mode column to existing databases with normal default', async () => {
-    const db = createDb('file::memory:');
-    await db.execute(`CREATE TABLE sets (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      themes TEXT NOT NULL,
-      rating_min INTEGER NOT NULL,
-      rating_max INTEGER NOT NULL,
-      puzzle_count INTEGER NOT NULL,
-      repetitions INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
-    )`);
+  it('creates the sets table with normal default mode', async () => {
+    const db = await createTestDb();
     await db.execute({
       sql: `INSERT INTO sets (id, user_id, name, themes, rating_min, rating_max, puzzle_count, repetitions, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: ['set-1', 'user-1', 'Legacy set', '[]', 1000, 2000, 20, 4, 1],
     });
-
-    await migrate(db);
 
     const row = await db.execute({ sql: 'SELECT mode FROM sets WHERE id = ?', args: ['set-1'] });
     expect(row.rows[0].mode).toBe('normal');

@@ -269,7 +269,7 @@ const ensureBlindPuzzles = async (
         })),
         {
           sql: `UPDATE daily_plans
-                SET blind_ready = 1, rating_min = MIN(rating_min, ?), rating_max = MAX(rating_max, ?),
+                SET blind_ready = 1, rating_min = LEAST(rating_min, ?), rating_max = GREATEST(rating_max, ?),
                     updated_at = ?
                 WHERE user_id = ? AND plan_date = ? AND blind_ready = -1`,
           args: [picked.ratingMin, picked.ratingMax, Date.now(), userId, planDate],
@@ -326,8 +326,9 @@ export const ensurePlan = async (
         args: [userId, now, settings.review],
       });
       const inserted = await db.execute({
-        sql: `INSERT OR IGNORE INTO daily_plans (user_id, plan_date, created_at, updated_at)
-              VALUES (?, ?, ?, ?)`,
+        sql: `INSERT INTO daily_plans (user_id, plan_date, created_at, updated_at)
+              VALUES (?, ?, ?, ?)
+              ON CONFLICT (user_id, plan_date) DO NOTHING`,
         args: [userId, planDate, now, now],
       });
       if (inserted.rowsAffected > 0) {
@@ -335,8 +336,9 @@ export const ensurePlan = async (
         if (dueIds.length)
           await db.batch(
             dueIds.map((puzzleId, position) => ({
-              sql: `INSERT OR IGNORE INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
-                    VALUES (?, ?, ?, 'review', ?)`,
+              sql: `INSERT INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
+                    VALUES (?, ?, ?, 'review', ?)
+                    ON CONFLICT DO NOTHING`,
               args: [userId, planDate, position, puzzleId],
             })),
             'write',
@@ -433,8 +435,9 @@ export const ensurePlan = async (
     });
     const startPosition = Number(countRes.rows[0]?.n ?? 0);
     const statements: SqlStatement[] = picked.ids.map((puzzleId, i) => ({
-      sql: `INSERT OR IGNORE INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
-            VALUES (?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING`,
       args: [userId, planDate, startPosition + i, i < settings.rating ? 'rating' : 'calculation', puzzleId],
     }));
     statements.push({

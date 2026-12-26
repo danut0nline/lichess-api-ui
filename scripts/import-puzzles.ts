@@ -1,14 +1,14 @@
-// Imports the Lichess puzzle database into SQLite/Turso.
+﻿// Imports the Lichess puzzle database into Postgres.
 //   pnpm import-puzzles                        # full official dump from database.lichess.org
 //   pnpm import-puzzles --file sample.csv       # local CSV
-//   pnpm import-puzzles --limit 1000            # cap rows (useful against Turso)
-//   pnpm import-puzzles --db file:local.db      # override TURSO_DATABASE_URL
+//   pnpm import-puzzles --limit 1000            # cap rows
+//   pnpm import-puzzles --db postgres://...     # override DATABASE_URL
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { createZstdDecompress } from 'node:zlib';
 import { loadConfig } from '../server/config.ts';
-import { createDb, migrate } from '../server/db.ts';
+import { closeDb, createDb, migrate } from '../server/db.ts';
 import { importPuzzles } from '../server/puzzleImport.ts';
 import { stripZstdSkippableFrames } from '../server/zstd.ts';
 
@@ -25,7 +25,7 @@ const limit = Number(arg('limit') ?? 0);
 const file = arg('file');
 const url = arg('url') ?? DEFAULT_URL;
 
-const db = createDb(databaseUrl, config.databaseAuthToken);
+const db = createDb(databaseUrl);
 await migrate(db);
 
 let source: Readable;
@@ -56,3 +56,4 @@ const { rows, themes } = await importPuzzles(db, lines, {
 lines.close();
 source.destroy();
 console.log(`Imported ${rows.toLocaleString()} puzzle rows (${themes.length} themes) into ${databaseUrl}`);
+await closeDb(db);

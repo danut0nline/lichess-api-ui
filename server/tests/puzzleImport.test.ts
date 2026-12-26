@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { importPuzzles, mapPuzzleRow, parseCsvLine } from '../puzzleImport.ts';
 
 const line = (id: string, themes: string) =>
@@ -32,8 +32,7 @@ describe('mapPuzzleRow', () => {
 
 describe('importPuzzles', () => {
   it('imports rows, themes and metadata idempotently', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const csv = ['PuzzleId,FEN,Moves', line('p1', 'fork pin'), line('p2', 'fork')];
     const result = await importPuzzles(db, Readable.from(csv));
     expect(result.rows).toBe(2);
@@ -55,8 +54,7 @@ describe('importPuzzles', () => {
   });
 
   it('respects the row limit', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const csv = [line('p1', 'fork'), line('p2', 'fork'), line('p3', 'fork')];
     const result = await importPuzzles(db, Readable.from(csv), { limit: 2 });
     expect(result.rows).toBe(2);

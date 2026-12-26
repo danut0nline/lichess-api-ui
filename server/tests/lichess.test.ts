@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import type { LichessSubmissionSummary, PuzzleDashboard, StatsDashboard } from '../../shared/lichess.ts';
 import type { NextPuzzle, Run, WoodpeckerSet } from '../../shared/woodpecker.ts';
@@ -42,8 +42,7 @@ interface Call {
 }
 
 const setup = async () => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   for (let i = 1; i <= 6; i++) {
     await db.execute({
       sql: 'INSERT INTO puzzles (id, fen, moves, rating) VALUES (?, ?, ?, ?)',

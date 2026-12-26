@@ -250,18 +250,18 @@ export async function computeSetStats(
   // reflects overall practice.
   const daysRes = await db.execute({
     sql: `SELECT DISTINCT day FROM (
-            SELECT date(a.started_at / 1000, 'unixepoch', 'localtime') AS day
+            SELECT to_char(to_timestamp(a.started_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day
             FROM attempts a JOIN runs r ON r.id = a.run_id WHERE r.user_id = ?
             UNION ALL
-            SELECT date(started_at / 1000, 'unixepoch', 'localtime') FROM review_attempts WHERE user_id = ?
+            SELECT to_char(to_timestamp(started_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM review_attempts WHERE user_id = ?
             UNION ALL
-            SELECT date(started_at / 1000, 'unixepoch', 'localtime') FROM solve_attempts WHERE user_id = ?
+            SELECT to_char(to_timestamp(started_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM solve_attempts WHERE user_id = ?
             UNION ALL
-            SELECT date(started_at / 1000, 'unixepoch', 'localtime') FROM daily_plan_attempts WHERE user_id = ?
+            SELECT to_char(to_timestamp(started_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM daily_plan_attempts WHERE user_id = ?
             UNION ALL
-            SELECT date(COALESCE(finished_at, started_at) / 1000, 'unixepoch', 'localtime')
+            SELECT to_char(to_timestamp(COALESCE(finished_at, started_at) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
             FROM hanging_runs WHERE user_id = ?
-          ) WHERE day IS NOT NULL`,
+          ) days(day) WHERE day IS NOT NULL`,
     args: [userId, userId, userId, userId, userId],
   });
   const days = new Set(daysRes.rows.map(row => String(row.day)));

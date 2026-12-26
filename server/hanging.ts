@@ -1,8 +1,8 @@
-// API for the "Don't hang your pieces" drill. Exercises are served without
+﻿// API for the "Don't hang your pieces" drill. Exercises are served without
 // their answers; the server validates every submission and keeps the score.
 import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Db } from './db.ts';
 import { requireUser, type Env } from './middleware.ts';
 import { answersMatch, parseHangType, readJsonBody } from './internal.ts';

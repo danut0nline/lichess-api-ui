@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Chess } from 'chess.js';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import { createSyzygyClient, mapSyzygyResponse } from '../syzygy.ts';
 import { validateEndgameChallenge, type EndgameChallenge } from '../../shared/endgame.ts';
@@ -22,8 +22,7 @@ const UPSTREAM = {
 };
 
 const setup = async (fetchMock: typeof fetch = vi.fn(async () => Response.json(UPSTREAM))) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   await db.execute({
     sql: 'INSERT INTO users (id, username, created_at, updated_at) VALUES (?, ?, ?, ?)',
     args: ['alice', 'Alice', Date.now(), Date.now()],

@@ -1,7 +1,183 @@
-import { createClient, type Client } from '@libsql/client';
-import { SCHEMA } from './schema.ts';
+﻿import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { migrate as drizzleMigrate } from 'drizzle-orm/node-postgres/migrator';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import * as schema from './schema.ts';
 
-export type Db = Client;
+const { Pool } = pg;
+
+export type Row = Record<string, any>;
+
+export interface CompatResult<T = Row> {
+  rows: T[];
+  rowsAffected: number;
+  /** Compat alias; Postgres does not expose SQLite's lastInsertRowid. */
+  lastInsertRowid: undefined;
+}
+
+type DrizzleDb = NodePgDatabase<typeof schema>;
+
+export type Tx = {
+  execute<T = Row>(
+    stmt: { sql: string; args?: unknown[] } | string,
+    args?: unknown[],
+  ): Promise<CompatResult<T>>;
+  batch(
+    statements: Array<{ sql: string; args?: unknown[] }>,
+    mode?: 'write' | 'read',
+  ): Promise<CompatResult[]>;
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+  close(): void;
+};
+
+export type Db = Omit<DrizzleDb, 'execute' | 'transaction'> & {
+  $client: pg.Pool;
+  /** Transitional compat for legacy libsql-style calls. Prefer Drizzle/typed SQL. */
+  execute<T = Row>(
+    stmt: { sql: string; args?: unknown[] } | string,
+    args?: unknown[],
+  ): Promise<CompatResult<T>>;
+  batch(
+    statements: Array<{ sql: string; args?: unknown[] }>,
+    mode?: 'write' | 'read',
+  ): Promise<CompatResult[]>;
+  transaction(mode: string): Promise<Tx>;
+  transaction<T>(mode: string, fn: (tx: Tx & Db) => Promise<T>): Promise<T>;
+  transaction<T>(fn: (tx: Tx & Db) => Promise<T>, config?: unknown): Promise<T>;
+};
+
+const toPgPlaceholders = (sqlText: string): string => {
+  let i = 0;
+  return sqlText.replace(/\?/g, () => `$${++i}`);
+};
+
+const makeExecutor = (queryable: Pick<pg.Pool, 'query'> | pg.PoolClient) => {
+  const execute = async <T = Row>(
+    stmt: { sql: string; args?: unknown[] } | string,
+    argsMaybe?: unknown[],
+  ) => {
+    const sqlText = typeof stmt === 'string' ? stmt : stmt.sql;
+    const args = typeof stmt === 'string' ? (argsMaybe ?? []) : (stmt.args ?? argsMaybe ?? []);
+    const res = await queryable.query(toPgPlaceholders(sqlText), args as any[]);
+    return { rows: res.rows as T[], rowsAffected: res.rowCount ?? 0, lastInsertRowid: undefined };
+  };
+  return execute;
+};
+
+const makeBatch =
+  (pool: pg.Pool) =>
+  async (statements: Array<{ sql: string; args?: unknown[] }>, _mode?: 'write' | 'read') => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const results: CompatResult[] = [];
+      for (const stmt of statements) {
+        const res = await client.query(toPgPlaceholders(stmt.sql), (stmt.args ?? []) as any[]);
+        results.push({ rows: res.rows, rowsAffected: res.rowCount ?? 0, lastInsertRowid: undefined });
+      }
+      await client.query('COMMIT');
+      return results;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  };
+
+export function createDb(url: string, _authToken?: string): Db {
+  const pool = new Pool({
+    connectionString: url,
+    // Neon/Vercel serverless: keep pool small; pooled Neon endpoint handles fan-in.
+    max: process.env.VERCEL ? 1 : 10,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
+  });
+  const db = drizzle(pool, { schema }) as unknown as Db;
+  (db as any).$client = pool;
+  (db as any).execute = makeExecutor(pool);
+  (db as any).batch = makeBatch(pool);
+  (db as any).transaction = async (modeOrFn: any, fnMaybe?: any) => {
+    const fn = typeof modeOrFn === 'function' ? modeOrFn : fnMaybe;
+    // Interactive transaction (libsql style): const tx = await db.transaction('write'); ... tx.commit()/rollback()
+    if (typeof fn !== 'function') {
+      const client = await pool.connect();
+      await client.query('BEGIN');
+      let closed = false;
+      const release = () => {
+        if (!closed) {
+          closed = true;
+          client.release();
+        }
+      };
+      const tx: any = {
+        execute: makeExecutor(client),
+        batch: async (statements: Array<{ sql: string; args?: unknown[] }>) => {
+          const results: CompatResult[] = [];
+          for (const stmt of statements) {
+            const res = await client.query(toPgPlaceholders(stmt.sql), (stmt.args ?? []) as any[]);
+            results.push({ rows: res.rows, rowsAffected: res.rowCount ?? 0, lastInsertRowid: undefined });
+          }
+          return results;
+        },
+        commit: async () => {
+          try {
+            await client.query('COMMIT');
+          } finally {
+            release();
+          }
+        },
+        rollback: async () => {
+          try {
+            await client.query('ROLLBACK');
+          } finally {
+            release();
+          }
+        },
+        close: release,
+      };
+      return tx;
+    }
+    // Callback transaction
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const tx: any = {
+        execute: makeExecutor(client),
+        batch: async (statements: Array<{ sql: string; args?: unknown[] }>) => {
+          const results: CompatResult[] = [];
+          for (const stmt of statements) {
+            const res = await client.query(toPgPlaceholders(stmt.sql), (stmt.args ?? []) as any[]);
+            results.push({ rows: res.rows, rowsAffected: res.rowCount ?? 0, lastInsertRowid: undefined });
+          }
+          return results;
+        },
+      };
+      const result = await fn(tx);
+      await client.query('COMMIT');
+      return result;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  };
+  return db;
+}
+
+// Safe to log: identifies the database without exposing credentials.
+export function databaseLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    const db = u.pathname.replace(/^\//, '') || 'postgres';
+    return u.host ? `${u.host}/${db}` : db;
+  } catch {
+    return 'postgres database';
+  }
+}
 
 function trainingMoveCountFromJson(value: unknown): number {
   try {
@@ -14,150 +190,15 @@ function trainingMoveCountFromJson(value: unknown): number {
   }
 }
 
-export function createDb(url: string, authToken?: string): Db {
-  return createClient({ url, authToken });
-}
-
-// Safe to log: identifies the database without exposing the auth token.
-export function databaseLabel(url: string): string {
-  if (url.startsWith('file:')) return url;
-  try {
-    return new URL(url).host;
-  } catch {
-    return 'remote database';
-  }
-}
-
-export async function migrate(db: Db): Promise<void> {
-  for (const statement of SCHEMA) await db.execute(statement);
-  // Older databases predate sets.mode; add it with the normal-mode default.
-  const columns = await db.execute(`PRAGMA table_info('sets')`);
-  if (!columns.rows.some(row => String(row.name) === 'mode')) {
-    await db.execute(`ALTER TABLE sets ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'`);
-  }
-  const dailyPlanColumns = await db.execute(`PRAGMA table_info('daily_plans')`);
-  if (!dailyPlanColumns.rows.some(row => String(row.name) === 'hanging_ready')) {
-    await db.execute(`ALTER TABLE daily_plans ADD COLUMN hanging_ready INTEGER NOT NULL DEFAULT 0`);
-  }
-  if (!dailyPlanColumns.rows.some(row => String(row.name) === 'blind_ready')) {
-    await db.execute(`ALTER TABLE daily_plans ADD COLUMN blind_ready INTEGER NOT NULL DEFAULT 0`);
-  }
-  if (!dailyPlanColumns.rows.some(row => String(row.name) === 'settings_applied')) {
-    await db.execute(`ALTER TABLE daily_plans ADD COLUMN settings_applied INTEGER NOT NULL DEFAULT 1`);
-  }
-  const dailyPlanSettingsColumns = await db.execute(`PRAGMA table_info('daily_plan_settings')`);
-  const dailyPlanSettingMigrations = [
-    `ALTER TABLE daily_plan_settings ADD COLUMN endgame_enabled INTEGER NOT NULL DEFAULT 1`,
-    `ALTER TABLE daily_plan_settings ADD COLUMN endgame_material_family TEXT NOT NULL DEFAULT 'KPvK'`,
-    `ALTER TABLE daily_plan_settings ADD COLUMN endgame_side TEXT NOT NULL DEFAULT 'white'`,
-    `ALTER TABLE daily_plan_settings ADD COLUMN endgame_objective TEXT NOT NULL DEFAULT 'win'`,
-  ];
-  const dailyPlanSettingColumnNames = new Set(dailyPlanSettingsColumns.rows.map(row => String(row.name)));
-  for (const [index, column] of [
-    'endgame_enabled',
-    'endgame_material_family',
-    'endgame_side',
-    'endgame_objective',
-  ].entries()) {
-    if (!dailyPlanSettingColumnNames.has(column)) {
-      await db.execute(dailyPlanSettingMigrations[index]!);
-    }
-  }
-  const hangingColumns = await db.execute(`PRAGMA table_info('hanging_exercises')`);
-  if (!hangingColumns.rows.some(row => String(row.name) === 'puzzle_rating')) {
-    await db.execute(`ALTER TABLE hanging_exercises ADD COLUMN puzzle_rating INTEGER NOT NULL DEFAULT 1500`);
-  }
-  if (!hangingColumns.rows.some(row => String(row.name) === 'puzzle_deviation')) {
-    await db.execute(`ALTER TABLE hanging_exercises ADD COLUMN puzzle_deviation REAL NOT NULL DEFAULT 0`);
-  }
-  if (!hangingColumns.rows.some(row => String(row.name) === 'gave_up_at')) {
-    await db.execute(`ALTER TABLE hanging_exercises ADD COLUMN gave_up_at INTEGER`);
-  }
-  const endgameAttemptColumns = await db.execute(`PRAGMA table_info('endgame_attempts')`);
-  if (!endgameAttemptColumns.rows.some(row => String(row.name) === 'moves_json')) {
-    await db.execute(`ALTER TABLE endgame_attempts ADD COLUMN moves_json TEXT NOT NULL DEFAULT '[]'`);
-  }
-  const endgameChallengeColumns = await db.execute(`PRAGMA table_info('endgame_challenges')`);
-  if (!endgameChallengeColumns.rows.some(row => String(row.name) === 'optimal_move_count')) {
-    await db.execute(`ALTER TABLE endgame_challenges ADD COLUMN optimal_move_count INTEGER`);
-  }
-  const endgameReceiptColumns = await db.execute(`PRAGMA table_info('endgame_attempt_receipts')`);
-  const needsEndgameMoveCountBackfill = !endgameReceiptColumns.rows.some(
-    row => String(row.name) === 'training_move_count',
+const hasColumn = async (db: Db, table: string, column: string): Promise<boolean> => {
+  const res = await (db as any).$client.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2 LIMIT 1`,
+    [table, column],
   );
-  if (needsEndgameMoveCountBackfill) {
-    await db.execute(
-      `ALTER TABLE endgame_attempt_receipts ADD COLUMN training_move_count INTEGER NOT NULL DEFAULT 0`,
-    );
-  }
-  if (needsEndgameMoveCountBackfill) {
-    const legacyAttempts = await db.execute('SELECT user_id, id, moves_json FROM endgame_attempts');
-    if (legacyAttempts.rows.length > 0) {
-      await db.batch(
-        legacyAttempts.rows.map(row => ({
-          sql: `UPDATE endgame_attempt_receipts SET training_move_count = ?
-                WHERE user_id = ? AND id = ?`,
-          args: [trainingMoveCountFromJson(row.moves_json), row.user_id, row.id],
-        })),
-        'write',
-      );
-    }
-  }
-  const endgameReceiptOptimalColumns = await db.execute(`PRAGMA table_info('endgame_attempt_receipts')`);
-  if (!endgameReceiptOptimalColumns.rows.some(row => String(row.name) === 'optimal')) {
-    await db.execute(`ALTER TABLE endgame_attempt_receipts ADD COLUMN optimal INTEGER NOT NULL DEFAULT 0`);
-  }
-  const ratingEventColumns = await db.execute(`PRAGMA table_info('app_rating_events')`);
-  if (!ratingEventColumns.rows.some(row => String(row.name) === 'dedupe_key')) {
-    await db.execute(`ALTER TABLE app_rating_events ADD COLUMN dedupe_key TEXT`);
-  }
-  if (!ratingEventColumns.rows.some(row => String(row.name) === 'skill_type')) {
-    await db.execute(
-      `ALTER TABLE app_rating_events ADD COLUMN skill_type TEXT NOT NULL DEFAULT 'unclassified'`,
-    );
-  }
-  await db.execute(
-    `CREATE INDEX IF NOT EXISTS idx_app_rating_events_user_skill
-     ON app_rating_events(user_id, skill_type, played_at, id)`,
-  );
-  await db.execute(
-    `CREATE INDEX IF NOT EXISTS idx_app_rating_events_user_module
-     ON app_rating_events(user_id, module, played_at, id)`,
-  );
-  await db.execute(
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_app_rating_events_dedupe
-     ON app_rating_events(dedupe_key)`,
-  );
-  const timingColumns = [
-    'first_move_ms',
-    'first_move_time_ms',
-    'time_to_first_move_ms',
-    'pre_first_move_ms',
-    'pre_first_move_time_ms',
-    'calculation_ms',
-    'calculation_time_ms',
-    'hidden_ply',
-    'hidden_ply_count',
-    'hidden_plies',
-    'time_limit_violated',
-    'timed_out',
-    'solution_length',
-  ];
-  for (const table of ['daily_plan_attempts', 'solve_attempts', 'attempts', 'review_attempts']) {
-    const existing = await db.execute(`PRAGMA table_info('${table}')`);
-    const names = new Set(existing.rows.map(row => String(row.name)));
-    for (const column of timingColumns) {
-      if (!names.has(column)) {
-        await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`);
-      }
-    }
-  }
-  await backfillRatingSkillTypes(db);
-}
+  return (res.rowCount ?? 0) > 0;
+};
 
 const backfillRatingSkillTypes = async (db: Db): Promise<void> => {
-  // Only infer a type from authoritative source records. Unmatched/ambiguous
-  // events retain the explicit legacy marker and remain part of the pooled rating.
   await db.execute({
     sql: `UPDATE app_rating_events
           SET skill_type = CASE
@@ -271,3 +312,74 @@ const backfillRatingSkillTypes = async (db: Db): Promise<void> => {
             )`,
   });
 };
+
+export async function migrate(db: Db): Promise<void> {
+  await drizzleMigrate(db as unknown as DrizzleDb, {
+    migrationsFolder: fileURLToPath(new URL('./drizzle', import.meta.url)),
+  });
+
+  // Defensive backfills for legacy/migrated data (and legacy-shaped test fixtures).
+  if (await hasColumn(db, 'app_rating_events', 'id')) {
+    if (!(await hasColumn(db, 'app_rating_events', 'dedupe_key'))) {
+      await db.execute(`ALTER TABLE app_rating_events ADD COLUMN dedupe_key TEXT`);
+    }
+    if (!(await hasColumn(db, 'app_rating_events', 'skill_type'))) {
+      await db.execute(
+        `ALTER TABLE app_rating_events ADD COLUMN skill_type TEXT NOT NULL DEFAULT 'unclassified'`,
+      );
+    }
+    await db.execute(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_app_rating_events_dedupe ON app_rating_events(dedupe_key)`,
+    );
+    await backfillRatingSkillTypes(db);
+  }
+
+  if (await hasColumn(db, 'endgame_challenges', 'challenge_id')) {
+    if (!(await hasColumn(db, 'endgame_challenges', 'optimal_move_count'))) {
+      await db.execute(`ALTER TABLE endgame_challenges ADD COLUMN optimal_move_count INTEGER`);
+    }
+  }
+  if (await hasColumn(db, 'endgame_attempts', 'id')) {
+    if (!(await hasColumn(db, 'endgame_attempts', 'moves_json'))) {
+      await db.execute(`ALTER TABLE endgame_attempts ADD COLUMN moves_json TEXT NOT NULL DEFAULT '[]'`);
+    }
+  }
+  if (await hasColumn(db, 'endgame_attempt_receipts', 'id')) {
+    if (!(await hasColumn(db, 'endgame_attempt_receipts', 'request_hash'))) {
+      await db.execute(
+        `ALTER TABLE endgame_attempt_receipts ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''`,
+      );
+    }
+    if (!(await hasColumn(db, 'endgame_attempt_receipts', 'training_move_count'))) {
+      await db.execute(
+        `ALTER TABLE endgame_attempt_receipts ADD COLUMN training_move_count INTEGER NOT NULL DEFAULT 0`,
+      );
+    }
+    if (!(await hasColumn(db, 'endgame_attempt_receipts', 'optimal'))) {
+      await db.execute(`ALTER TABLE endgame_attempt_receipts ADD COLUMN optimal INTEGER NOT NULL DEFAULT 0`);
+    }
+    // Seed receipts from legacy attempts (idempotent).
+    if (await hasColumn(db, 'endgame_attempts', 'id')) {
+      await db.execute(
+        `INSERT INTO endgame_attempt_receipts (user_id, id, challenge_id, result, request_hash, started_at)
+         SELECT user_id, id, challenge_id, result, '', started_at FROM endgame_attempts
+         ON CONFLICT (user_id, id) DO NOTHING`,
+      );
+      if (await hasColumn(db, 'endgame_attempts', 'moves_json')) {
+        const legacyAttempts = await db.execute('SELECT user_id, id, moves_json FROM endgame_attempts');
+        for (const row of legacyAttempts.rows) {
+          await db.execute({
+            sql: `UPDATE endgame_attempt_receipts SET training_move_count = ? WHERE user_id = ? AND id = ? AND training_move_count = 0`,
+            args: [trainingMoveCountFromJson((row as any).moves_json), (row as any).user_id, (row as any).id],
+          });
+        }
+      }
+    }
+  }
+}
+
+export async function closeDb(db: Db): Promise<void> {
+  await (db as any).$client.end();
+}
+
+export { schema };

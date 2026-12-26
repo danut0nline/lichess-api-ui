@@ -1,8 +1,8 @@
-// API for the "Attacked pieces" drill. Exercises are served without their
+﻿// API for the "Attacked pieces" drill. Exercises are served without their
 // answers; the server validates every click and keeps the score.
 import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Db } from './db.ts';
 import { requireUser, type Env } from './middleware.ts';
 import { readJsonBody } from './internal.ts';

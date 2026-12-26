@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { encrypt, isValidEncryptionKey } from '../crypto.ts';
 import { validatePlayedMoves } from '../puzzleValidation.ts';
 import { CSP_HEADER } from '../../shared/csp.ts';
@@ -33,31 +33,31 @@ describe('SEC-02 / SEC-08 - configuration hardening', () => {
     expect(isValidEncryptionKey(config.tokenEncryptionKey)).toBe(true);
   });
 
-  it('throws in production when TURSO_DATABASE_URL is missing', () => {
+  it('throws in production when DATABASE_URL is missing', () => {
     expect(() =>
       loadConfig({ NODE_ENV: 'production', APP_URL: 'https://app.example', TOKEN_ENCRYPTION_KEY: KEY }),
-    ).toThrow(/TURSO_DATABASE_URL/);
+    ).toThrow(/DATABASE_URL/);
   });
 
-  it('throws in production when TURSO_DATABASE_URL points at a local file', () => {
+  it('throws in production when DATABASE_URL points at a local file', () => {
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',
         APP_URL: 'https://app.example',
         TOKEN_ENCRYPTION_KEY: KEY,
-        TURSO_DATABASE_URL: 'file:local.db',
+        DATABASE_URL: 'file:local.db',
       }),
-    ).toThrow(/TURSO_DATABASE_URL/);
+    ).toThrow(/DATABASE_URL/);
   });
 
-  it('accepts a remote database URL in production', () => {
+  it('accepts a Postgres database URL in production', () => {
     const config = loadConfig({
       NODE_ENV: 'production',
       APP_URL: 'https://app.example',
       TOKEN_ENCRYPTION_KEY: KEY,
-      TURSO_DATABASE_URL: 'libsql://example.turso.io',
+      DATABASE_URL: 'postgresql://user:pass@example.neon.tech/db?sslmode=require',
     });
-    expect(config.databaseUrl).toBe('libsql://example.turso.io');
+    expect(config.databaseUrl).toBe('postgresql://user:pass@example.neon.tech/db?sslmode=require');
   });
 });
 
@@ -70,8 +70,7 @@ describe('SEC-09 - strict key derivation', () => {
 });
 
 const setup = async () => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   await db.execute({
     sql: 'INSERT INTO puzzles (id, fen, moves, rating) VALUES (?, ?, ?, ?)',
     args: ['p1', 'rk6/8/8/8/8/8/8/6K1 w - - 0 1', 'a1a2 a8a7', 1200],

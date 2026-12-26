@@ -64,9 +64,9 @@ const countPlanItems = async (db: Db, userId: string, planDate: string): Promise
   const res = await db.execute({
     sql: `SELECT kind,
                  COUNT(*) AS total,
-                 SUM(completed_at IS NOT NULL) AS completed,
-                 SUM(result = 'solved') AS solved,
-                 SUM(result = 'failed') AS failed
+                 COUNT(*) FILTER (WHERE completed_at IS NOT NULL) AS completed,
+                 COUNT(*) FILTER (WHERE result = 'solved') AS solved,
+                 COUNT(*) FILTER (WHERE result = 'failed') AS failed
           FROM daily_plan_items
           WHERE user_id = ? AND plan_date = ?
           GROUP BY kind`,

@@ -7,7 +7,7 @@ export interface Config {
   oauthRedirectUrl: string;
   scopes: string[];
   databaseUrl: string;
-  databaseAuthToken?: string;
+  databaseDirectUrl?: string;
   tokenEncryptionKey: string;
   cookieSecure: boolean;
   sessionTtlMs: number;
@@ -16,6 +16,8 @@ export interface Config {
 
 // Only used for local development when no key is configured.
 const DEV_ENCRYPTION_KEY = 'ZGV2LW9ubHktbm90LWEtcmVhbC1zZWNyZXQta2V5ISE=';
+
+const DEV_DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/woodpecker';
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const appUrl = env.APP_URL ?? `http://localhost:${env.PORT ?? '8080'}`;
@@ -39,13 +41,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
 
   // Data safety: serverless filesystems (Vercel) are ephemeral, so a
-  // production deployment must never fall back to a local SQLite file.
-  const databaseUrl = env.TURSO_DATABASE_URL?.trim() || undefined;
+  // production deployment must never fall back to a local file database.
+  const databaseUrl = env.DATABASE_URL?.trim() || undefined;
   if (isProduction && !databaseUrl) {
-    throw new Error('TURSO_DATABASE_URL must be set in production (use Turso, not a local file)');
+    throw new Error('DATABASE_URL must be set in production (use Neon/Postgres, not a local file)');
   }
-  if (isProduction && databaseUrl?.startsWith('file:')) {
-    throw new Error('TURSO_DATABASE_URL must not point at a local file in production (use Turso)');
+  if (databaseUrl?.startsWith('file:')) {
+    throw new Error(
+      'DATABASE_URL must be a PostgreSQL connection string (file: URLs are no longer supported)',
+    );
   }
 
   return {
@@ -54,8 +58,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     oauthClientId: env.OAUTH_CLIENT_ID ?? 'lichess-api-ui',
     oauthRedirectUrl: env.OAUTH_REDIRECT_URL ?? `${appUrl}/api/auth/callback`,
     scopes: (env.OAUTH_SCOPES ?? '').split(' ').filter(Boolean),
-    databaseUrl: databaseUrl ?? 'file:local.db',
-    databaseAuthToken: env.TURSO_AUTH_TOKEN,
+    databaseUrl: databaseUrl ?? DEV_DATABASE_URL,
+    databaseDirectUrl: env.DATABASE_URL_UNPOOLED?.trim() || undefined,
     tokenEncryptionKey,
     cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : https,
     sessionTtlMs: 30 * 24 * 60 * 60 * 1000,

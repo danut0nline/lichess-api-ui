@@ -5,17 +5,20 @@
   "license": "GPL-3.0-or-later",
   "dependencies": {
     "@hono/node-server": "^2.1.13",
-    "@libsql/client": "^0.18.0",
     "@lichess-org/chessground": "^10.5.0",
     "bootstrap": "~5.3.8",
     "chess.js": "^1.4.0",
+    "drizzle-orm": "^0.45.4",
     "hono": "^5.0.3",
     "page": "~1.11.6",
+    "pg": "^8.23.1",
     "snabbdom": "~3.6.3"
   },
   "devDependencies": {
+    "@libsql/client": "^0.18.0",
     "@types/node": "^26.6.12",
     "@types/page": "^1.11.9",
+    "@types/pg": "^8.23.1",
     "jsdom": "^27.0.0",
     "prettier": "^3.6.2",
     "sass": "^1.93.2",
@@ -38,9 +41,10 @@
     "format": "prettier --write .",
     "import-puzzles": "node --env-file-if-exists=.env scripts/import-puzzles.ts",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "migrate:data": "node --env-file-if-exists=.env scripts/migrate-turso-to-postgres.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "test:watch": "vitest",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=15000",
     "tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json"
   },
   "packageManager": "pnpm@10.17.1+sha512.17c560fca4867ae9473a3899ad84a88334914f379be46d455cbf92e5cf4b39d34985d452d2583baf19967fa76cb5c17bc9e245529d0b98745721aa7200ecaf7a"

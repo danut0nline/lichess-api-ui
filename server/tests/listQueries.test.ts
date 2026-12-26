@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate, type Db } from '../db.ts';
+import type { Db } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import type { HangingOverview } from '../../shared/hanging.ts';
 import type { SolveSessionSummary } from '../../shared/solve.ts';
@@ -41,8 +42,7 @@ const countingDb = (db: Db) => {
 };
 
 const setup = async () => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   const counted = countingDb(db);
   const config = loadConfig({
     APP_URL: 'http://localhost:8080',

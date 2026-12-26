@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import { attackedExerciseFromFen } from '../attackedPiecesExercises.ts';
 import type {
@@ -41,8 +41,7 @@ const getJson = async <T>(app: ReturnType<typeof createApp>, cookie: string, pat
   jsonOf<T>(await app.request(`http://localhost${path}`, authed(cookie)));
 
 const setup = async (fen: string) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   // Seed many copies so generation always finds a usable position.
   for (let i = 0; i < 40; i++) {
     await db.execute({

@@ -1,7 +1,7 @@
-import { Hono } from 'hono';
+﻿import { Hono } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import type { Row } from '@libsql/client';
+import type { Row } from './db.ts';
 import type { Db } from './db.ts';
 import { requireUser, type Env } from './middleware.ts';
 import { RATING_SKILL_TYPES } from '../shared/rating.ts';
@@ -432,30 +432,35 @@ const savePerformanceCache = async (
   summary: RatingPerformanceOverview,
   lockToken: string,
 ): Promise<boolean> => {
-  const results = await db.batch(
-    [
-      {
-        sql: `UPDATE app_rating_performance_locks
-              SET expires_at = ?
-              WHERE user_id = ? AND lock_token = ? AND expires_at > ?`,
-        args: [now + PERFORMANCE_LOCK_TTL_MS, userId, lockToken, now],
-      },
-      {
-        sql: `INSERT INTO app_rating_performance_cache
+  const result = await db.execute({
+    sql: `WITH lock AS (
+            UPDATE app_rating_performance_locks
+            SET expires_at = ?
+            WHERE user_id = ? AND lock_token = ? AND expires_at > ?
+            RETURNING user_id
+          )
+          INSERT INTO app_rating_performance_cache
             (user_id, games, last_event_id, computed_at, summary_json)
-          VALUES (?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM lock)
           ON CONFLICT(user_id) DO UPDATE SET
             games = excluded.games,
             last_event_id = excluded.last_event_id,
             computed_at = excluded.computed_at,
-            summary_json = excluded.summary_json
-          WHERE changes() = 1`,
-        args: [userId, state.games, state.lastEventId, now, JSON.stringify(summary)],
-      },
+            summary_json = excluded.summary_json`,
+    args: [
+      now + PERFORMANCE_LOCK_TTL_MS,
+      userId,
+      lockToken,
+      now,
+      userId,
+      state.games,
+      state.lastEventId,
+      now,
+      JSON.stringify(summary),
     ],
-    'write',
-  );
-  return results[1]?.rowsAffected === 1;
+  });
+  return result.rowsAffected === 1;
 };
 
 const acquirePerformanceLock = async (
@@ -464,12 +469,6 @@ const acquirePerformanceLock = async (
   lockToken: string,
   now: number,
 ): Promise<boolean> => {
-  const existing = await db.execute({
-    sql: 'SELECT expires_at FROM app_rating_performance_locks WHERE user_id = ?',
-    args: [userId],
-  });
-  if (existing.rows[0] && toNumber(existing.rows[0], 'expires_at') > now) return false;
-
   const result = await db.execute({
     sql: `INSERT INTO app_rating_performance_locks (user_id, lock_token, expires_at)
           VALUES (?, ?, ?)
@@ -565,10 +564,11 @@ const loadOrCalculatePerformanceOverview = async (
 ): Promise<RatingPerformanceOverview> => {
   const startedAt = Date.now();
   const cacheNow = () => now + (Date.now() - startedAt);
-  let userRequests = performanceOverviewInflight.get(db);
+  const inflightKey = ((db as unknown as { $client?: object }).$client ?? db) as Db;
+  let userRequests = performanceOverviewInflight.get(inflightKey);
   if (!userRequests) {
     userRequests = new Map();
-    performanceOverviewInflight.set(db, userRequests);
+    performanceOverviewInflight.set(inflightKey, userRequests);
   }
   let stateRequests = userRequests.get(userId);
   if (!stateRequests) {
@@ -870,11 +870,12 @@ export const syncRatingState = async (db: Db, userId: string): Promise<RatingSta
   return replayed;
 };
 
-// The ledger insert and both materialized-state updates must stay in this
-// order in a batch. changes() gates the pooled update on a newly inserted
-// event, and then gates the skill update on that successful pooled update.
-// A games mismatch leaves state stale for deterministic replay rather than
-// losing an event under concurrent writes.
+// The ledger insert and both materialized-state updates must stay in one
+// atomic statement. The insert ignores duplicate event ids/dedupe keys; the
+// pooled-state update runs only when a row was inserted, and the skill-state
+// update runs only when that pooled update applied. A games mismatch leaves
+// state stale for deterministic replay rather than losing an event under
+// concurrent writes.
 export const ratingEventStatements = async (
   db: Db,
   attemptId: string,
@@ -902,9 +903,23 @@ export const ratingEventStatements = async (
   const nextSkill = applySkillRatingEvent(currentSkill, event);
   return [
     {
-      sql: `INSERT OR IGNORE INTO app_rating_events
-              (id, user_id, module, dedupe_key, skill_type, puzzle_rating, puzzle_deviation, score, played_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sql: `WITH ins AS (
+              INSERT INTO app_rating_events
+                (id, user_id, module, dedupe_key, skill_type, puzzle_rating, puzzle_deviation, score, played_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT DO NOTHING
+              RETURNING id
+            ), upd AS (
+              UPDATE app_rating_state
+              SET rating = ?, deviation = ?, volatility = ?, games = ?, wins = ?, modules = ?,
+                  last_event_id = ?, updated_at = ?
+              WHERE user_id = ? AND games = ? AND EXISTS (SELECT 1 FROM ins)
+              RETURNING user_id
+            )
+            UPDATE app_rating_skill_state
+            SET rating = ?, deviation = ?, volatility = ?, games = ?, wins = ?,
+                last_event_id = ?, updated_at = ?
+            WHERE user_id = ? AND skill_type = ? AND games = ? AND EXISTS (SELECT 1 FROM upd)`,
       args: [
         event.id,
         userId,
@@ -915,14 +930,6 @@ export const ratingEventStatements = async (
         event.puzzleDeviation,
         event.score,
         event.playedAt,
-      ],
-    },
-    {
-      sql: `UPDATE app_rating_state
-            SET rating = ?, deviation = ?, volatility = ?, games = ?, wins = ?, modules = ?,
-                last_event_id = ?, updated_at = ?
-            WHERE user_id = ? AND games = ? AND changes() = 1`,
-      args: [
         next.rating,
         next.deviation,
         next.volatility,
@@ -933,14 +940,6 @@ export const ratingEventStatements = async (
         next.updatedAt ?? null,
         userId,
         current.games,
-      ],
-    },
-    {
-      sql: `UPDATE app_rating_skill_state
-            SET rating = ?, deviation = ?, volatility = ?, games = ?, wins = ?,
-                last_event_id = ?, updated_at = ?
-            WHERE user_id = ? AND skill_type = ? AND games = ? AND changes() = 1`,
-      args: [
         nextSkill.rating,
         nextSkill.deviation,
         nextSkill.volatility,
@@ -1049,7 +1048,7 @@ export const consumeRatingOverviewRequest = async (
                 app_rating_overview_rate_limits.request_count + 1
               ELSE app_rating_overview_rate_limits.request_count
             END,
-            window_started_at = MAX(
+            window_started_at = GREATEST(
               app_rating_overview_rate_limits.window_started_at,
               excluded.window_started_at
             )

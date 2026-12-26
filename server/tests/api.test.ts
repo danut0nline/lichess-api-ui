@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
 import { createSession } from '../sessions.ts';
 import type {
   NextPuzzle,
@@ -27,8 +27,7 @@ const userMoves = (solution: string): string[] =>
     .filter((_, index) => index % 2 === 1);
 
 const setup = async (account: Record<string, unknown> = { id: 'alice', username: 'Alice' }) => {
-  const db = createDb('file::memory:');
-  await migrate(db);
+  const db = await createTestDb();
   for (let i = 1; i <= 6; i++) {
     await db.execute({
       sql: 'INSERT INTO puzzles (id, fen, moves, rating) VALUES (?, ?, ?, ?)',
@@ -505,7 +504,7 @@ describe('woodpecker', () => {
     const { app, db } = await setup();
     const cookie = await login(app);
     await db.execute({
-      sql: 'INSERT OR IGNORE INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?)',
+      sql: 'INSERT INTO puzzle_themes (puzzle_id, theme) VALUES (?, ?) ON CONFLICT (puzzle_id, theme) DO NOTHING',
       args: ['p1', 'swallowstailMate'],
     });
 

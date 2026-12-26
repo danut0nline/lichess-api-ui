@@ -111,30 +111,51 @@ All configuration lives in `.env` (see `.env.example`) and is read by the API se
 - `LICHESS_HOST` - Lichess instance (default `https://lichess.org`)
 - `APP_URL`, `OAUTH_CLIENT_ID`, `OAUTH_REDIRECT_URL` - OAuth (the redirect URL must be registered for the client)
 - `OAUTH_SCOPES` - set to `puzzle:read puzzle:write` for the Lichess dashboard stats and puzzle result sync; re-login once after changing it
-- `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` - `file:local.db` locally, Turso in production
+- `DATABASE_URL` - Postgres connection string (local Docker Compose in dev, Neon in production)
+- `DATABASE_URL_UNPOOLED` - optional direct/unpooled Postgres URL for migrations (recommended for Neon)
 - `TOKEN_ENCRYPTION_KEY` - 32-byte base64 key; Lichess tokens are AES-GCM encrypted at rest
+
+Local Postgres (dev):
+
+```bash
+docker compose up -d
+cp .env.example .env
+pnpm migrate
+```
 
 OAuth runs entirely on the server: the browser only receives an HttpOnly session cookie, and the Lichess token never reaches the page.
 
 ## Deployment
 
-The UI builds to `dist/` and the API runs as a Vercel function (`api/index.ts`) with `vercel.json` rewrites. The Vercel rewrite also serves the SPA for client-side routes. For a single Node server, `pnpm start` serves both the built UI and API. Use Turso as the database on Vercel (serverless filesystems are ephemeral):
+The UI builds to `dist/` and the API runs as a Vercel function (`api/index.ts`) with `vercel.json` rewrites. The Vercel rewrite also serves the SPA for client-side routes. For a single Node server, `pnpm start` serves both the built UI and API. Use Neon Postgres (or another managed Postgres) on Vercel (serverless filesystems are ephemeral):
 
 ```bash
-turso db create lichess-api-ui
-turso db show lichess-api-ui --url          # TURSO_DATABASE_URL
-turso db tokens create lichess-api-ui       # TURSO_AUTH_TOKEN
+# Create a Neon database, then set in Vercel:
+# DATABASE_URL=postgresql://... (pooled connection string, recommended for serverless)
+# DATABASE_URL_UNPOOLED=postgresql://... (direct connection string for migrations)
 ```
 
-Then set the environment variables in Vercel and deploy. The OAuth redirect URL must point at the deployed domain (`https://<app>/api/auth/callback`).
+Then set the environment variables in Vercel and deploy. Run migrations against the target database (`pnpm migrate` with `DATABASE_URL`/`DATABASE_URL_UNPOOLED` set). The OAuth redirect URL must point at the deployed domain (`https://<app>/api/auth/callback`).
+
+To migrate existing production data from Turso/libSQL to Neon/Postgres, run the one-off script manually with source and target credentials (no secrets are logged):
+
+```bash
+pnpm migrate:data
+# options: --dry-run --truncate --only users,sessions --batch-size 500
+```
 
 ## Tests
 
+Server tests run against a real Postgres database. Start the local database with Docker Compose, then run tests:
+
 ```bash
+docker compose up -d
 pnpm test
 ## or
 pnpm test:watch
 ```
+
+By default tests connect to `postgres://postgres:postgres@127.0.0.1:5432/postgres` and create an ephemeral database per test. Override with `TEST_DATABASE_URL` if needed.
 
 ```bash
 # run prettier

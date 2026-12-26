@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { createDb, migrate } from '../db.ts';
+import { createTestDb } from './helpers/testDb.ts';
+import type { Db } from '../db.ts';
 import { RECENT_ATTEMPT_LIMIT, rankUserWeaknesses } from '../weaknesses.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const insertAttempts = async (
-  db: ReturnType<typeof createDb>,
+  db: Db,
   prefix: string,
   puzzleId: string,
   count: number,
@@ -25,8 +26,7 @@ const insertAttempts = async (
 
 describe('rankUserWeaknesses', () => {
   it('only ranks themes from the most recent attempts', async () => {
-    const db = createDb('file::memory:');
-    await migrate(db);
+    const db = await createTestDb();
     const now = Date.now();
 
     // A short, old history in the `pin` theme sits outside the window...

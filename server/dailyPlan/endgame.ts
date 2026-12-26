@@ -59,8 +59,9 @@ async function activeWeeklyChallenge(
 
   if (!state) {
     await db.execute({
-      sql: `INSERT OR IGNORE INTO daily_plan_weekly_endgame (user_id, challenge_id, week_key, completed_at)
-            VALUES (?, ?, ?, NULL)`,
+      sql: `INSERT INTO daily_plan_weekly_endgame (user_id, challenge_id, week_key, completed_at)
+            VALUES (?, ?, ?, NULL)
+            ON CONFLICT (user_id) DO NOTHING`,
       args: [userId, generation.challenge.challengeId, currentWeek],
     });
   } else {
@@ -124,8 +125,9 @@ export async function ensureDailyPlanEndgame(
       args: [userId, planDate],
     });
     await tx.execute({
-      sql: `INSERT OR IGNORE INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
-            VALUES (?, ?, ?, 'endgame', ?)`,
+      sql: `INSERT INTO daily_plan_items (user_id, plan_date, position, kind, puzzle_id)
+            VALUES (?, ?, ?, 'endgame', ?)
+            ON CONFLICT DO NOTHING`,
       args: [userId, planDate, Number(position.rows[0]?.next_position ?? 0), active.challenge.challengeId],
     });
     await tx.commit();
